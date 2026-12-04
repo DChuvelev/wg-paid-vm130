@@ -34,8 +34,9 @@ def parse_kv(text):
 def openwrt(ip,log_path):
     remote=("ROOT_USED_PCT=$(df -P / | awk 'END{gsub(\"%\",\"\",$5);print $5}'); "
             "TMP_USED_PCT=$(df -P /tmp | awk 'END{gsub(\"%\",\"\",$5);print $5}'); "
+            "ROOT_INODE_PCT=$(stat -f -c '%c %d' / | awk 'NF==2 && $1~/^[0-9]+$/ && $2~/^[0-9]+$/ && $1>0 && $2<=$1 {n++; pct=int((($1-$2)*100+$1-1)/$1)} END{if(n==1) print pct; else exit 1}'); "
             f"LOG_BYTES=$(wc -c < {shlex.quote(log_path)} 2>/dev/null || echo 0); "
-            "echo root_used_pct=$ROOT_USED_PCT; echo tmp_used_pct=$TMP_USED_PCT; echo bounded_log_bytes=$LOG_BYTES")
+            "echo root_used_pct=$ROOT_USED_PCT; echo root_inode_pct=$ROOT_INODE_PCT; echo tmp_used_pct=$TMP_USED_PCT; echo bounded_log_bytes=$LOG_BYTES")
     inner=f"ssh -n -i {PVE_KEY} -o BatchMode=yes -o ConnectTimeout=8 root@{ip} {shlex.quote(remote)}"
     rc,o,e=run(["ssh","-o","BatchMode=yes","-o","ConnectTimeout=8","pve-mgts",inner],20); return rc,parse_kv(o),e.strip()
 def debian_remote(target,sudo=False,key=None):
@@ -73,8 +74,11 @@ def evaluate(raw):
         if rc:
             hs="WARN"; warnings.append({"host":h,"metric":"collection","severity":"WARN","value":rc,"detail":err[:160]})
         else:
+            if h in ("vm100", "vm101") and not (type(m.get("root_inode_pct")) is int and 0 <= m["root_inode_pct"] <= 100):
+                hs="WARN"; warnings.append({"host":h,"metric":"collection","severity":"WARN","value":1,"detail":"root_inode_pct_unavailable"})
             for metric,value in m.items():
                 if metric not in THRESHOLDS or not isinstance(value,int): continue
+                if h in ("vm100", "vm101") and metric=="root_inode_pct" and not 0<=value<=100: continue
                 t=THRESHOLDS[metric]; sev="CRIT" if value>=t["crit"] else ("WARN" if value>=t["warn"] else None)
                 if sev:
                     if rank(sev)>rank(hs): hs=sev
