@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+BASE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+case "${1:-}" in
+ --self-test)
+  [[ "$#" -eq 1 ]]
+  python3 -E -B - "$BASE/libexec/dr2a" <<'PYCODE'
+from pathlib import Path
+import sys
+root=Path(sys.argv[1])
+for n in ('worker.py','receiver.py'):
+    compile((root/n).read_bytes(),n,'exec')
+assert (root/'MGTS_DR_Recovery_PUBLIC.asc').read_bytes().startswith(b'-----BEGIN PGP PUBLIC KEY BLOCK-----')
+PYCODE
+  echo RESULT=PASS_DR2A1_R01_INERT_SELF_TEST
+  ;;
+ --once)
+  [[ "$#" -eq 1 && "$(id -un)" == ops && "$BASE" == /opt/router-ops ]]
+  STATE="$BASE/state/dr2a-postgres"
+  if [[ ! -e "$STATE" && ! -L "$STATE" ]]; then mkdir -m 700 -- "$STATE"; fi
+  exec timeout --signal=TERM --kill-after=20s 900s python3 -E -B -c 'import sys,signal; sys.path.insert(0,"/opt/router-ops/libexec/dr2a"); import worker; signal.signal(signal.SIGTERM,lambda *_: (_ for _ in ()).throw(SystemExit(143))); worker.production_capture()'
+  ;;
+ *) echo 'Usage: router-dr2a-postgres-once --self-test | --once' >&2; exit 2;;
+esac
