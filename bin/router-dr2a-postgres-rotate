@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+BASE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+case "${1:-}" in
+ --self-test)
+  [[ "$#" -eq 1 ]]
+  python3 -E -B - "$BASE/libexec/dr2a" <<'PYCODE'
+from pathlib import Path
+import sys
+root=Path(sys.argv[1])
+for n in ('dr2a_rotation_plan.py','rotation_apply_candidate.py','rotation_dispatch.py'):
+    compile((root/n).read_bytes(),n,'exec')
+PYCODE
+  echo RESULT=PASS_DR2A3B1_R01_INERT_SELF_TEST
+  ;;
+ --dry-run)
+  [[ "$#" -eq 1 && "$(id -un)" == ops && "$BASE" == /opt/router-ops ]]
+  exec timeout --signal=TERM --kill-after=20s 900s python3 -E -B "$BASE/libexec/dr2a/rotation_dispatch.py" --dry-run
+  ;;
+ *) echo 'Usage: router-dr2a-postgres-rotate --self-test | --dry-run' >&2; exit 2;;
+esac
