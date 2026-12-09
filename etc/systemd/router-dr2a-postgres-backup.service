@@ -1,0 +1,21 @@
+[Unit]
+Description=WG Paid DR2A encrypted PostgreSQL backup to verified USB
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ops
+Group=ops
+WorkingDirectory=/home/ops
+Environment=HOME=/home/ops
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/router-ops/bin/router-dr2a-postgres-once --once
+TimeoutStartSec=960s
+TimeoutStopSec=30s
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/home/ops /opt/router-ops/state/dr2a-postgres /dev/shm
