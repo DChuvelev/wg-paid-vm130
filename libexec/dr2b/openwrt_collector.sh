@@ -51,6 +51,24 @@ aux(){ local c a g p name age now refs ref r oldifs
   set +f; IFS=$oldifs
  done
 }
+# The direct source is absent in healthy mode and mandatory only in all-exhausted mode.
+# Parse only the two literal state fields; never execute state contents or print values.
+direct_consistency(){ local w d present
+ w=etc/router-wgpay-watcher-topology/state.kv; d=etc/router-wgpay-direct/state.kv
+ present=0; if [ -e "$d" ] || [ -L "$d" ]; then present=1; fi
+ awk -F= -v present="$present" '
+  $1=="healthy_slots" {h++; healthy=$2; if(NF!=2) bad=1}
+  $1=="direct_required" {r++; required=$2; if(NF!=2) bad=1}
+  END {
+   if(bad || h!=1 || r>1) exit 1
+   if(present==1) exit !(healthy=="" && r==1 && required=="true")
+   if(healthy=="" || (r==1 && required!="false")) exit 1
+   n=split(healthy,a,","); for(i=1;i<=n;i++) {if(a[i]!~/^egress[1-5]$/ || seen[a[i]]++) exit 1}
+  }' "$w" || stop DIRECT_WATCHER_INCONSISTENT
+ if [ "$present" = 1 ]; then
+  awk -F= '$1=="direct_required" {r++; if(NF!=2 || $2!="true") bad=1} $1=="healthy_slots" {h++; if(NF!=2 || $2!="") bad=1} END {exit !(r==1 && h==1 && !bad)}' "$d" || stop DIRECT_SOURCE_INCONSISTENT
+ fi
+}
 select_paths(){ local p hostkeys=0
  for p in etc/config/network etc/config/system etc/config/dropbear; do add "$p" f; done
  add etc/dropbear d
@@ -73,7 +91,9 @@ select_paths(){ local p hostkeys=0
   ;;
  101)
   add root/hmn/hmn.env f; provider root/hmn/configs
-  for p in etc/router-egress-recovery/state.kv etc/router-egress-recovery/quarantine.tsv etc/router-egress-recovery/exit-catalog-bindings.tsv etc/router-egress-slots.d/slots.conf etc/router-wgpay-direct/state.kv etc/router-wgpay-fallback/state.kv etc/router-wgpay-watcher-topology/state.kv etc/router-wgpay-topology-delivery/state.kv etc/router-wgpay-topology-delivery/id_ed25519 etc/router-egress-zero-healthy-bootstrap/state.kv; do add "$p" f; done
+  for p in etc/router-egress-recovery/state.kv etc/router-egress-recovery/quarantine.tsv etc/router-egress-recovery/exit-catalog-bindings.tsv etc/router-egress-slots.d/slots.conf etc/router-wgpay-fallback/state.kv etc/router-wgpay-watcher-topology/state.kv etc/router-wgpay-topology-delivery/state.kv etc/router-wgpay-topology-delivery/id_ed25519 etc/router-egress-zero-healthy-bootstrap/state.kv; do add "$p" f; done
+  opt etc/router-wgpay-direct/state.kv f
+  direct_consistency
   for p in etc/router-egress-recovery/events.tsv etc/router-wgpay-fallback/ack.kv etc/router-wgpay-topology-delivery/pending.kv etc/router-wgpay-topology-delivery/last-ack.kv etc/router-wgpay-topology-delivery/last-delivered.kv etc/router-wgpay-topology-delivery/id_ed25519.pub etc/router-egress-provider-direct/state.kv; do opt "$p" f; done
   aux
   ;;

@@ -6,6 +6,9 @@ from pathlib import Path
 from dataclasses import asdict
 from tar_validation import Entry, require
 import openwrt_inventory
+
+# Fixed public categories only; never print paths, values or arbitrary stderr.
+OPENWRT_SCAN_STOPS = frozenset(('ACTIVE_DIR', 'ACTIVE_LINK', 'ACTIVE_ROOT', 'ANCESTOR', 'AUX_AGE', 'AUX_EXTERNAL', 'AUX_MISSING', 'AUX_PATH', 'AUX_TABLE', 'BOUND', 'CHANGED', 'DIGEST', 'DIRECT_SOURCE_INCONSISTENT', 'DIRECT_WATCHER_INCONSISTENT', 'EMPTY_PATH', 'FIXTURE_ESCAPE', 'HARDLINK', 'HOST_KEYS', 'INVENTORY', 'INVENTORY_AFTER', 'KIND', 'LEAF_CHANGED', 'LEAF_CHANGED_AFTER', 'LEAF_FD_CHANGED', 'LEAF_FD_CHANGED_AFTER', 'LEAF_OPEN', 'LEAF_READ', 'LEAF_TYPE', 'MEMBERS_CHANGED', 'PATH', 'PATH_BOUND', 'PROVIDER_LINK', 'PROVIDER_MEMBER', 'PROVIDER_TYPE', 'RANKED_ALIAS', 'RANKED_LINK', 'RANKED_ROOT', 'REQUIRED_DIR', 'REQUIRED_FILE', 'REQUIRED_LINK', 'RESOLVE', 'SELECTION', 'SELECTION_AFTER', 'SOURCE_CHANGED', 'STAT', 'TYPE', 'WG_UNKNOWN_MEMBER'))
 HERE=Path(__file__).resolve().parent
 SSH=['ssh','-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=8','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=3']
 VMS=(100,101,103,121,130)
@@ -127,7 +130,22 @@ def payload(vm,action): return openwrt_program(vm,action) if vm in IP else linux
 def read_private(vm,action,timeout=420):
     require(action in ('identity','scope','scan'),'private action')
     # Source scans are small and bounded by the collector; stdout remains in memory.
-    result=subprocess.run(route(vm,action),input=payload(vm,action),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=timeout,check=True)
+    scan = action=='scan'
+    result=subprocess.run(route(vm,action),input=payload(vm,action),stdout=subprocess.PIPE,stderr=subprocess.PIPE if scan else subprocess.DEVNULL,timeout=timeout,check=False)
+    if result.returncode:
+        if scan:
+            categories=set()
+            if vm in IP:
+                for line in result.stderr.splitlines():
+                    m=re.fullmatch(rb'RESULT=STOP_DR2B_OPENWRT_([A-Z_]+)',line)
+                    if m and m.group(1).decode('ascii') in OPENWRT_SCAN_STOPS:
+                        categories.add(m.group(1).decode('ascii'))
+            elif b'RESULT=STOP_DR2B_LINUX_COLLECTOR' in result.stderr.splitlines():
+                categories.add('LINUX_COLLECTOR')
+            for category in sorted(categories or {'UNCLASSIFIED'}):
+                print(f'DR2B_VM{vm}_SCAN_STOP_CATEGORY={category}',file=sys.stderr,flush=True)
+        # Do not attach raw input/output to an exception that could be logged.
+        raise subprocess.CalledProcessError(result.returncode, ['private-source',action])
     require(len(result.stdout)<=MAX_INVENTORY,'private response limit')
     return result.stdout
 
