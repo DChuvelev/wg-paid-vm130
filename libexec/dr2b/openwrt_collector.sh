@@ -46,7 +46,7 @@ aux(){ local c a g p name age now refs ref r oldifs
    case "$ref" in /var/lib/router-egress-recovery/generations/*) ref="/tmp/${ref#/var/}";; esac
    p=${ref#/}; [ -f "$p" ] || stop AUX_MISSING
    local dep; dep=$(resolve "$p")
-   case "$dep" in root/hmn/configs/*) ;; "$g"/egress[1-5].conf) add "$g" d; add "$dep" f;; *) stop AUX_EXTERNAL;; esac
+   case "$dep" in root/hmn/configs/*) ;; "$g"/configs/egress[1-5].conf) add "$g" d; add "$g/configs" d; add "$dep" f;; *) stop AUX_EXTERNAL;; esac
   done
   set +f; IFS=$oldifs
  done
