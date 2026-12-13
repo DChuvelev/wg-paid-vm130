@@ -4,6 +4,7 @@ import fcntl, os, shlex, stat, subprocess, sys, tempfile, resource, signal
 from pathlib import Path
 import capture, crypto, private_transport as pt
 from tar_validation import require
+from identity_diagnostics import checked_identity
 HERE=Path(__file__).resolve().parent
 BASE=Path('/opt/router-ops')
 STATE=BASE/'state/dr2b-secret-state'
@@ -22,13 +23,13 @@ def production():
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         require(not any(p.name.startswith('.cipher-') for p in STATE.iterdir()),'unresolved old staging')
         v=os.statvfs(STATE); require(v.f_bavail*v.f_frsize>=5*crypto.LIMIT+1024**3 and v.f_favail>=32,'local space reserve')
-        ids={vm:pt.identity(vm,pt.read_private(vm,'identity')) for vm in pt.VMS}
+        ids={vm:checked_identity(vm,'INITIAL',pt.read_private,pt.identity) for vm in pt.VMS}
         def plan(vm):
             print(f'VM{vm}_CAPTURE_BEGIN',flush=True)
             inv,stamps=pt.inventory(vm,pt.read_private(vm,'scan'))
             allowed={n for n,e in inv.items() if e.kind=='link'}
             def check(phase):
-                require(pt.identity(vm,pt.read_private(vm,'identity'))==ids[vm],'source identity changed')
+                checked_identity(vm,{'before':'BEFORE_STREAM','after':'AFTER_STREAM'}[phase],pt.read_private,pt.identity,ids[vm])
                 if phase=='after':
                     # Collector itself reselects and rechecks every member after capture.
                     # A second independent full scan adds unnecessary runtime load;
@@ -44,7 +45,7 @@ def production():
                 pub=BASE/'libexec/dr2a/MGTS_DR_Recovery_PUBLIC.asc'
                 meta=capture.capture(Path(home),Path(stage),pub,crypto.RECOVERY,crypto.SUB,{vm:(lambda vm=vm:plan(vm)) for vm in pt.VMS},ids)
                 for vm in pt.VMS:
-                    require(pt.identity(vm,pt.read_private(vm,'identity'))==ids[vm],'source identity changed before publish')
+                    checked_identity(vm,'BEFORE_PUBLISH',pt.read_private,pt.identity,ids[vm])
                 print('RESULT=PASS_DR2B_ALL_FIVE_ROUNDTRIP',flush=True)
                 capture.publish(meta,Path(stage),command)
             finally:

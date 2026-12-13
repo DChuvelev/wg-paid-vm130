@@ -18,4 +18,4 @@ UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/home/ops /opt/router-ops/state/dr2a-postgres /dev/shm
+ReadWritePaths=/home/ops /opt/router-ops/state/dr2a-postgres /opt/router-ops/state/step-backup-coordination /dev/shm

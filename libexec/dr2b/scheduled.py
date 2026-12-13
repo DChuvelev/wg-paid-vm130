@@ -6,6 +6,9 @@ import subprocess
 import sys
 from pathlib import Path
 import rotation_dispatch
+from identity_diagnostics import SAFE_IDENTITY
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import backup_coordination as coord
 
 CAPTURE = "/opt/router-ops/bin/router-dr2b-secret-state-once"
 ID = re.compile(rb"BACKUP_ID=(\d{8}T\d{6}Z-[a-f0-9]{16})")
@@ -26,7 +29,7 @@ def scheduled(capture, rotate, emit=print):
             emit(line.decode("ascii"))
     stop_seen = False
     for line in (result.stderr or b"").splitlines():
-        if SAFE.fullmatch(line):
+        if SAFE.fullmatch(line) or SAFE_IDENTITY.fullmatch(line):
             stop_seen = True
             emit(line.decode("ascii"))
     match = ID.fullmatch(lines[-2]) if len(lines) == len(EXPECTED)+3 else None
@@ -48,9 +51,9 @@ def main():
         return 2
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
-    return scheduled(lambda: subprocess.run([CAPTURE,"--once"],stdin=subprocess.DEVNULL,
+    return coord.schedule("b", lambda fd: scheduled(lambda: coord.capture_child(fd, [CAPTURE,"--once"],stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=False),
-                    rotation_dispatch.dispatch,lambda x: print(x,flush=True))
+                    lambda run: rotation_dispatch.dispatch(run, lease_fd=fd),lambda x: print(x,flush=True)), emit=lambda x: print(x,flush=True))
 
 if __name__ == "__main__":
     raise SystemExit(main())

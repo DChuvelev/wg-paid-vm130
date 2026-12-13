@@ -19,7 +19,7 @@ PYCODE
   [[ "$#" -eq 1 && "$(id -un)" == ops && "$BASE" == /opt/router-ops ]]
   STATE="$BASE/state/dr2a-postgres"
   if [[ ! -e "$STATE" && ! -L "$STATE" ]]; then mkdir -m 700 -- "$STATE"; fi
-  exec timeout --signal=TERM --kill-after=20s 900s python3 -E -B -c 'import sys,signal; sys.path.insert(0,"/opt/router-ops/libexec/dr2a"); import worker; signal.signal(signal.SIGTERM,lambda *_: (_ for _ in ()).throw(SystemExit(143))); worker.production_capture()'
+  exec python3 -E -B "$BASE/libexec/backup_coordination.py" manual timeout --signal=TERM --kill-after=20s 900s python3 -E -B -c 'import sys,signal; sys.path.insert(0,"/opt/router-ops/libexec/dr2a"); import worker; signal.signal(signal.SIGTERM,lambda *_: (_ for _ in ()).throw(SystemExit(143))); worker.production_capture()'
   ;;
  *) echo 'Usage: router-dr2a-postgres-once --self-test | --once' >&2; exit 2;;
 esac

@@ -21,10 +21,11 @@ def remote_program(expected_run=None):
         'fd=os.open(r.MOUNT,r.DIRFLAGS)\ntry:\n rows,removed=a.rotate(fd,r.mount_identity,dt.datetime.now(dt.timezone.utc),'+repr(expected_run)+',dry_run=False)\nfinally:\n os.close(fd)\n' + \
         'print("KEEP_COUNT="+str(sum(bool(x[2]) for x in rows)))\nprint("PRUNED_COUNT="+str(len(removed)))\nprint("RESULT=PASS_DR2B_ROTATION_APPLY")\n'
 
-def dispatch(expected_run=None):
+def dispatch(expected_run=None, *, lease_fd=None):
     program=remote_program(expected_run)
     cmd=SSH+['timeout --signal=TERM --kill-after=10s 600s python3 -E -B -c '+shlex.quote(program)]
-    result=subprocess.run(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True,timeout=630)
+    result=subprocess.run(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True,timeout=630,
+                          pass_fds=() if lease_fd is None else (lease_fd,))
     marker=b'RESULT=PASS_DR2B_ROTATION_DRY_RUN' if expected_run is None else b'RESULT=PASS_DR2B_ROTATION_APPLY'
     r.need(result.stdout.splitlines()[-1:]==[marker],'rotation result')
     sys.stdout.buffer.write(result.stdout);sys.stdout.flush()

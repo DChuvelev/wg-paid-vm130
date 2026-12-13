@@ -1,0 +1,10 @@
+[Unit]
+Description=Retry deferred router-dr2a-postgres backup
+
+[Timer]
+OnCalendar=*-*-* *:00/5:00 UTC
+AccuracySec=1s
+Unit=router-dr2a-postgres-backup.service
+
+[Install]
+WantedBy=timers.target

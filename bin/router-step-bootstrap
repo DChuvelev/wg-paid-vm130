@@ -173,8 +173,11 @@ echo COPY_VERIFY=PASS
 echo "STEP_SHA256=$INSTALL_SHA"
 if [[ "$VERIFY_ONLY" == true ]]; then echo RESULT=PASS_ROUTER_STEP_BOOTSTRAP_VERIFY_ONLY; rm -rf "$WORK"; exit 0; fi
 
+source "$BASE/lib/router-backup-coordination.sh"
+router_coord_lock "$BASE"
 echo ">>> start $STEP"
 snapshot_latest "$LATEST_BEFORE"
+router_coord_begin "$BASE" "$STEP" "$ZIP_SHA"
 STEP_STARTED=true
 if BUNDLE_ZIP="$ZIP" EXPECTED_BUNDLE_SHA256="$ZIP_SHA" EXPECTED_INSTALLER_SHA256="$INSTALL_SHA" "$DIR/install.sh"; then
   rc=0
@@ -206,5 +209,6 @@ echo "INCOMING_LATEST_COUNT=$latest_count"
 trap - ERR
 rm -rf "$WORK" || true
 cleanup_old_unpacks
+router_coord_finish "$BASE" "$STEP"
 echo RESULT=PASS_ROUTER_STEP_BOOTSTRAP_CLOSURE
 exit 0

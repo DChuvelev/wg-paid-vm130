@@ -90,7 +90,6 @@ start_run() {
     [[ -f "$entry_absolute" ]] || { echo RESULT=STOP_DETACHED_ENTRY_MISSING; echo "ENTRY=$entry"; exit 21; }
     chmod 700 "$entry_absolute"
 
-    find "$incoming" -maxdepth 1 -type f -name 'WG_PAID_MGTS_LATEST_*.zip' -printf '%f\n' 2>/dev/null | LC_ALL=C sort > "$run_dir/previous-latest.txt" || true
 
     cat > "$run_dir/worker.sh" <<'WORKER'
 #!/usr/bin/env bash
@@ -106,6 +105,9 @@ child_args=(env -i PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin
     ROUTER_DETACHED_RUN_DIR="$run_dir" ROUTER_DETACHED_CHILD_RESULT="$child_env"
     BUNDLE_ROOT="$bundle_root" BUNDLE_ZIP="$immutable" EXPECTED_BUNDLE_SHA256="$bundle_sha")
 [[ -n "$public_root" ]] && child_args+=(ROUTER_PUBLIC_ROOT="$public_root")
+if [[ -v ROUTER_BACKUP_COORD_FD ]]; then
+    child_args+=(ROUTER_BACKUP_COORD_FD="$ROUTER_BACKUP_COORD_FD" ROUTER_BACKUP_COORD_KIND=step ROUTER_BACKUP_COORD_STEP="$step")
+fi
 set +e
 "${child_args[@]}" "$entry" >>"$log" 2>&1
 rc=$?
@@ -138,16 +140,35 @@ tmp="$run_dir/result.env.tmp.$$"
         echo FINAL_LATEST_ARCHIVE=not_created
     fi
 } > "$tmp"
-chmod 600 "$tmp"; mv -f "$tmp" "$run_dir/result.env"
+if [[ -v ROUTER_BACKUP_COORD_FD && "$rc" -eq 0 ]]; then
+    # The existing runner's successful child plus fresh LATEST is the closure.
+    if [[ -z "$newest" || ! -f "$incoming/$newest" ]]; then
+        rc=75
+    elif ! python3 -E -B "$runtime_base/libexec/backup_coordination.py" finish "$ROUTER_BACKUP_COORD_FD" "$step" >>"$log" 2>&1; then
+        rc=75
+    fi
+    if [[ "$rc" -ne 0 ]]; then sed -i "s/^RUNNER_RC=.*/RUNNER_RC=$rc/" "$tmp"; fi
+fi
+chmod 600 "$tmp" && mv -f "$tmp" "$run_dir/result.env" || exit 75
 exit "$rc"
 WORKER
     chmod 700 "$run_dir/worker.sh"; : > "$run_dir/run.log"; chmod 600 "$run_dir/run.log"
 
+    # Isolated pre-existing runner selftest has a separate runtime/source tree.
+    if [[ "$step" != SELFTEST_DETACHED || "$runtime_base" == /opt/router-ops || "$source_root" == /opt/router-ops || "$runtime_base" == "$TOOL_BASE" ]]; then
+        source "$runtime_base/lib/router-backup-coordination.sh"
+        router_coord_lock "$runtime_base"
+    fi
+    find "$incoming" -maxdepth 1 -type f -name 'WG_PAID_MGTS_LATEST_*.zip' -printf '%f\n' 2>/dev/null | LC_ALL=C sort > "$run_dir/previous-latest.txt" || true
+    if [[ -v ROUTER_BACKUP_COORD_FD ]]; then
+        router_coord_begin "$runtime_base" "$step" "$sha"
+    fi
     local pid token='' attempt
     pid="$(python3 -I - "$run_dir/worker.sh" "$run_dir" "$step" "$entry_absolute" "$extracted/$step" "$immutable" "$runtime_base" "$source_root" "$incoming" "$token_file" "$public_root" "$child_home" "$sha" "$selftest" <<'PYLAUNCH'
 import os,subprocess,sys
 with open(os.devnull,'rb') as si, open(os.devnull,'ab',buffering=0) as so:
-    p=subprocess.Popen(sys.argv[1:],stdin=si,stdout=so,stderr=so,close_fds=True,start_new_session=True)
+    fd=os.environ.get("ROUTER_BACKUP_COORD_FD")
+    p=subprocess.Popen(sys.argv[1:],stdin=si,stdout=so,stderr=so,close_fds=True,pass_fds=(int(fd),) if fd else (),start_new_session=True)
 print(p.pid)
 PYLAUNCH
 )"

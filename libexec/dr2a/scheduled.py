@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 import rotation_dispatch
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import backup_coordination as coord
 
 CAPTURE = "/opt/router-ops/bin/router-dr2a-postgres-once"
 ID = re.compile(rb"BACKUP_ID=(\d{8}T\d{6}Z-[a-f0-9]{16})")
@@ -38,9 +40,9 @@ def main():
         or subprocess.check_output(["id", "-un"], text=True).strip() != "ops"
         or Path(__file__).resolve() != Path("/opt/router-ops/libexec/dr2a/scheduled.py")):
         return 2
-    return scheduled(lambda: subprocess.run([CAPTURE, "--once"], stdin=subprocess.DEVNULL,
+    return coord.schedule("a", lambda fd: scheduled(lambda: coord.capture_child(fd, [CAPTURE, "--once"], stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False),
-                    rotation_dispatch.dispatch, lambda x: print(x, flush=True))
+                    lambda run: rotation_dispatch.dispatch(run, lease_fd=fd), lambda x: print(x, flush=True)), emit=lambda x: print(x, flush=True))
 
 if __name__ == "__main__":
     raise SystemExit(main())
