@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+BASE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+HOST="$BASE/libexec/dr2c/host.sh"
+if [[ ${1:-} == --self-test && $# == 1 ]]; then
+ bash -n "$HOST"
+ echo RESULT=PASS_DR2C1_R01_INERT_SELF_TEST
+ exit 0
+fi
+if [[ $# != 2 || ${2:-} != RECOVERY_EXTERNALLY_VERIFIED ]]; then
+ echo RESULT=STOP_DR2C_RECOVERY_NOT_CONFIRMED >&2; exit 64
+fi
+case "$1" in initial|daily|weekly) ;; *) echo RESULT=STOP_DR2C_INVALID_MODE >&2; exit 64;; esac
+# The existing coordinator owns the lock for the whole SSH session.
+# No persistent remote task, new lock protocol, or coordinator change.
+exec python3 -E -B "$BASE/libexec/backup_coordination.py" manual \
+ bash -c 'exec ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 pve-mgts "bash -s -- $1 RECOVERY_EXTERNALLY_VERIFIED" < "$2"' _ "$1" "$HOST"
