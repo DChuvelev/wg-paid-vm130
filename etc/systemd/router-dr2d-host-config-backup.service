@@ -1,0 +1,19 @@
+[Unit]
+Description=WG Paid DR2D encrypted Proxmox configuration backup
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ops
+Group=ops
+WorkingDirectory=/home/ops
+Environment=HOME=/home/ops
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -E -B /opt/router-ops/libexec/backup_coordination.py manual /usr/bin/python3 -E -B /opt/router-ops/libexec/dr2d/worker.py --capture
+TimeoutStartSec=600s
+TimeoutStopSec=30s
+KillMode=control-group
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=true
