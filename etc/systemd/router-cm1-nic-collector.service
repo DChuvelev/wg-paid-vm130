@@ -1,0 +1,27 @@
+[Unit]
+Description=WG Paid CM1 physical NIC minute collector
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=ops
+Group=ops
+WorkingDirectory=/home/ops
+Environment=HOME=/home/ops
+ExecStart=/usr/bin/python3 -E -B /opt/router-ops/libexec/cm1/collector.py
+Restart=always
+RestartSec=10s
+TimeoutStopSec=15s
+KillMode=control-group
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/opt/router-ops/state/cm1
+
+[Install]
+WantedBy=multi-user.target
