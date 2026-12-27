@@ -444,6 +444,161 @@ def sanitize_backups(value):
             if dest['status']=='ok' and dest['last_success_utc'] is None:dest['status']='unknown'
     return out
 
+# CM1: fixed physical link roles, closed minute rows only. Read existing DB, never create it.
+CM1_DB=STATE_DIR.parent/'cm1/minute.sqlite3'
+CM1_NAMES={'mgts':'enp14s0','beeline':'eno1'}
+
+def _cm1_round(value):
+    v=round(value,3)
+    return int(v) if v==int(v) else v
+
+def _cm1_average(rows, pos):
+    cov=sum(r[2] for r in rows)
+    return _cm1_round(sum(r[2]*r[pos] for r in rows)/cov) if cov else None
+
+def _cm1_window(rows, end, step, count):
+    import math
+    start=end-step*count
+    bins=[[] for _ in range(count)]
+    for row in rows:
+        if start<=row[0]<end:
+            bins[(row[0]-start)//step].append(row)
+    rows=[r for group in bins for r in group]
+    points=[]
+    for group in bins:
+        points.append({'covered_seconds':_cm1_round(sum(r[2] for r in group)),
+                       'rx_avg_mbps':_cm1_average(group,4),'tx_avg_mbps':_cm1_average(group,5)})
+    qualified=[r for r in rows if r[2]>=54]
+    result={'bin_seconds':step,'covered_seconds':_cm1_round(sum(p['covered_seconds'] for p in points)),
+            'p95_minutes':len(qualified),'points':points}
+    for direction,i in (('rx',4),('tx',5)):
+        result[direction+'_avg_mbps']=_cm1_average(rows,i)
+        result[direction+'_p95_mbps']=sorted(r[i] for r in qualified)[math.ceil(.95*len(qualified))-1] if qualified else None
+        result[direction+'_peak_mbps']=max(r[i+2] for r in rows) if rows else None
+    return result
+
+def collect_physical_links(stamp, db_path=None):
+    import sqlite3, math
+    from contextlib import closing
+    end=int(datetime.fromisoformat(stamp.replace('Z','+00:00')).timestamp())//60*60
+    path=Path(db_path) if db_path is not None else CM1_DB
+    try:
+        # URI mode=ro prevents accidental DB creation; the directory is already private.
+        with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True, timeout=1)) as db:
+            rows=db.execute("""SELECT bucket_utc,nic,covered_seconds,samples,rx_avg_mbps,tx_avg_mbps,
+                rx_peak_mbps,tx_peak_mbps,link_mbps FROM minute
+                WHERE bucket_utc>=? AND bucket_utc<? AND nic IN ('enp14s0','eno1')
+                ORDER BY bucket_utc,nic LIMIT 86401""",(end-30*86400,end)).fetchall()
+        if len(rows)>86400: raise ValueError('row bound')
+        groups={n:[] for n in CM1_NAMES.values()}
+        for row in rows:
+            bucket,nic,cov,samples,rx,tx,rpeak,tpeak,speed=row
+            if type(bucket) is not int or bucket%60 or type(samples) is not int or samples<=0:
+                raise ValueError('minute identity')
+            if type(cov) not in (int,float) or not math.isfinite(cov) or not 0<=cov<=60:
+                raise ValueError('minute coverage')
+            if cov==0: continue  # possible rounded sub-millisecond overlap; no observation
+            if speed is not None and (type(speed) is not int or not 0<speed<=1000000):
+                raise ValueError('minute speed')
+            if any(type(x) not in (int,float) or not math.isfinite(x) or not 0<=x<=1.1*(speed or 1000000)+.0001 for x in (rx,tx,rpeak,tpeak)) or rx>rpeak+.001 or tx>tpeak+.001:
+                raise ValueError('minute rate')
+            groups[nic].append((bucket,nic,cov,samples,*map(_cm1_round,(rx,tx,rpeak,tpeak)),speed))
+        result={'as_of_epoch':end}
+        for role,nic in CM1_NAMES.items():
+            found=groups[nic]
+            latest=None
+            if found:
+                r=found[-1]
+                latest={'end_epoch':r[0]+60,'covered_seconds':_cm1_round(r[2]),
+                        'rx_avg_mbps':r[4],'tx_avg_mbps':r[5],'link_mbps':r[8]}
+            result[role]={'latest':latest,'day':_cm1_window(found,end,900,96),
+                          'week':_cm1_window(found,end,10800,56)}
+        _cm1_validate_physical_links(result,datetime.fromisoformat(stamp.replace('Z','+00:00')))
+        return result
+    except (sqlite3.Error,OSError,ValueError,TypeError,OverflowError):
+        print('CM1_PHYSICAL_HISTORY=UNAVAILABLE')
+        return None
+
+def _cm1_bounded_number(v, limit, integer=False):
+    if v is None: return None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not __import__("math").isfinite(v):
+        raise ValueError('not number')
+    if v < 0 or v > limit or (integer and not isinstance(v, int)):
+        raise ValueError('out of range')
+    return v
+
+def _cm1_exact(obj, keys):
+    if not isinstance(obj, dict) or set(obj) != set(keys):
+        raise ValueError('keys invalid')
+
+def _cm1_validate_physical_links(value, snapshot_stamp):
+    """Fixed, private aggregate-only contract; no raw interface names or samples."""
+    _cm1_exact(value, ('as_of_epoch', 'mgts', 'beeline'))
+    end = value['as_of_epoch']
+    if type(end) is not int or end < 0 or end % 60 or end > int(snapshot_stamp.timestamp()):
+        raise ValueError('physical observation boundary')
+    if int(snapshot_stamp.timestamp()) - end > 900:
+        raise ValueError('physical observation age')
+
+    def required_number(v, limit, integer=False):
+        if v is None:
+            raise ValueError('physical required number')
+        _cm1_bounded_number(v, limit, integer=integer)
+
+    def paired_rates(item, keys, present):
+        for k in keys:
+            v = item[k]
+            if (v is not None) != present:
+                raise ValueError('physical missing rate')
+            _cm1_bounded_number(v, 1100000)
+
+    for name in ('mgts', 'beeline'):
+        link = value[name]
+        _cm1_exact(link, ('latest', 'day', 'week'))
+        latest = link['latest']
+        if latest is not None:
+            _cm1_exact(latest, ('end_epoch', 'covered_seconds', 'rx_avg_mbps', 'tx_avg_mbps', 'link_mbps'))
+            t = latest['end_epoch']
+            if type(t) is not int or t % 60 or not max(0,end-30*86400) <= t <= end:
+                raise ValueError('physical latest minute timestamp')
+            required_number(latest['covered_seconds'], 60)
+            if latest['covered_seconds'] <= 0:
+                raise ValueError('physical latest coverage')
+            paired_rates(latest, ('rx_avg_mbps', 'tx_avg_mbps'), True)
+            _cm1_bounded_number(latest['link_mbps'], 1000000, integer=True)
+            if latest['link_mbps'] == 0:
+                raise ValueError('physical link speed')
+        for period, step, count in (('day',900,96), ('week',10800,56)):
+            window = link[period]
+            _cm1_exact(window, ('bin_seconds','covered_seconds','p95_minutes','rx_avg_mbps','tx_avg_mbps',
+                           'rx_p95_mbps','tx_p95_mbps','rx_peak_mbps','tx_peak_mbps','points'))
+            if type(window['bin_seconds']) is not int or window['bin_seconds'] != step:
+                raise ValueError('physical bin duration')
+            cov = window['covered_seconds']
+            required_number(cov, step*count)
+            required_number(window['p95_minutes'], step*count//60, integer=True)
+            paired_rates(window, ('rx_avg_mbps','tx_avg_mbps','rx_peak_mbps','tx_peak_mbps'), cov > 0)
+            paired_rates(window, ('rx_p95_mbps','tx_p95_mbps'), window['p95_minutes'] > 0)
+            if window['p95_minutes'] * 54 > cov + 0.01:
+                raise ValueError('physical p95 sample coverage')
+            for direction in ('rx','tx'):
+                peak=window[direction+'_peak_mbps']
+                for suffix in ('_avg_mbps','_p95_mbps'):
+                    rate=window[direction+suffix]
+                    if rate is not None and (peak is None or rate > peak + 0.001):
+                        raise ValueError('physical summary bounds')
+            points=window['points']
+            if not isinstance(points,list) or len(points)!=count:
+                raise ValueError('physical point count')
+            for point in points:
+                _cm1_exact(point, ('covered_seconds','rx_avg_mbps','tx_avg_mbps'))
+                required_number(point['covered_seconds'], step)
+                paired_rates(point, ('rx_avg_mbps','tx_avg_mbps'), point['covered_seconds'] > 0)
+            if abs(sum(p['covered_seconds'] for p in points)-cov)>0.01:
+                raise ValueError('physical window coverage mismatch')
+
+
+
 def collect_capacity(fixture=None):
     if fixture:
         p=Path(fixture)/'capacity.json'
@@ -461,7 +616,10 @@ def collect_capacity(fixture=None):
     guests['vm130']=_capacity_run([sys.executable,'-c',GUEST_CAPACITY_SCRIPT],'',6)
     failures=int(pve.get('source_status')!='available')+sum('mem_available_pct' not in v for v in guests.values())
     backups=collect_backups()
-    return {'schema':'router-capacity-snapshot-v1','generated_at_utc':now_iso(),
+    stamp=now_iso()
+    physical=collect_physical_links(stamp)
+    return {'schema':'router-capacity-snapshot-v1','generated_at_utc':stamp,
+            **({'physical_links':physical} if physical is not None else {}),
             'source_status':'partial' if failures else 'available','failed_sources':failures,
             'backups':backups,
             'pve':pve,'guests':guests,
@@ -561,12 +719,12 @@ def build_capacity_delivery(snapshot):
           'mem_used_pct':_cap_number(item.get('host_mem_used_pct'),100),
           'day_cpu_avg_pct':day['cpu_avg_pct'],'week_cpu_avg_pct':week['cpu_avg_pct']}
     nics=pve.get('physical_nics') if isinstance(pve.get('physical_nics'),dict) else {}
-    up=[n for n in nics.values() if isinstance(n,dict) and n.get('up') is True]
-    if len(up)==1:
-        nic={'status':'available','link_up':True,'link_mbps':_cap_number(up[0].get('speed_mbps'),1e6,integer=True)}
-    elif len(up)>1:
-        nic={'status':'partial','link_up':True,'link_mbps':None}
-    elif nics:
+    # The legacy singular field represents MGTS, not the sum of two Ethernet links.
+    mgts=nics.get('enp14s0')
+    if isinstance(mgts,dict) and mgts.get('up') is True:
+        speed=_cap_number(mgts.get('speed_mbps'),1e6,integer=True)
+        nic={'status':'available' if speed else 'partial','link_up':True,'link_mbps':speed or None}
+    elif isinstance(mgts,dict) and mgts.get('up') is False:
         nic={'status':'partial','link_up':False,'link_mbps':None}
     else:nic={'status':'unknown','link_up':None,'link_mbps':None}
     source_status=_cap_state(snapshot.get('source_status'))
@@ -578,6 +736,15 @@ def build_capacity_delivery(snapshot):
             'generated_at_utc':stamp,'source_status':source_status,
             'vms':vms,'guests':guests,'node':node,'nic':nic}
     if 'backups' in snapshot:doc['backups']=sanitize_backups(snapshot['backups'])
+    if 'physical_links' in snapshot:
+        try:
+            physical=snapshot['physical_links']
+            _cm1_validate_physical_links(physical,datetime.fromisoformat(stamp.replace('Z','+00:00')))
+            doc['physical_links']=physical
+            _cap_bytes(doc)  # existing fixed transport limit; preserve unrelated telemetry
+        except (ValueError,TypeError,OverflowError,KeyError):
+            doc.pop('physical_links',None)
+            print('CM1_PHYSICAL_DELIVERY=OMITTED')
     return doc
 
 def _cap_bytes(doc):
