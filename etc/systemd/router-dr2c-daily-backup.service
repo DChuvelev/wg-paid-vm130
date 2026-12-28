@@ -1,0 +1,18 @@
+[Unit]
+Description=WG Paid DR2C daily encrypted full VM backup
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ops
+Group=ops
+WorkingDirectory=/home/ops
+Environment=HOME=/home/ops
+ExecStart=/opt/router-ops/bin/router-dr2c-full-vm-once daily RECOVERY_EXTERNALLY_VERIFIED
+TimeoutStartSec=3h
+TimeoutStopSec=120s
+KillMode=control-group
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=true

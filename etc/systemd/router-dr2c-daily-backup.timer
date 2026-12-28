@@ -1,0 +1,11 @@
+[Unit]
+Description=WG Paid DR2C daily full VM backup
+
+[Timer]
+OnCalendar=*-*-* 01:17:00 UTC
+AccuracySec=1s
+Persistent=true
+Unit=router-dr2c-daily-backup.service
+
+[Install]
+WantedBy=timers.target

@@ -233,9 +233,9 @@ def _capacity_run(cmd, script, timeout=40):
 
 # DR2E2: read-only backup observations in the existing capacity snapshot.
 BACKUP_LIMITS={'dr2a':7200,'dr2b':64800,'dr2c_daily':129600,'dr2c_weekly':777600,'dr2d':129600}
-BACKUP_UNITS={'dr2a':'router-dr2a-postgres-backup','dr2b':'router-dr2b-secret-state-backup','dr2d':'router-dr2d-host-config-backup'}
-BACKUP_SUCCESS={'dr2a':'RESULT=PASS_DR2A_SCHEDULE_CAPTURE_AND_ROTATION','dr2b':'RESULT=PASS_DR2B_SCHEDULE_CAPTURE_AND_ROTATION','dr2d':'RESULT=PASS_DR2D_HOST_CONFIG_BACKUP'}
-BACKUP_FAILURE={'dr2a':('RESULT=STOP_DR2A_SCHEDULE_CAPTURE_EXECUTION','RESULT=STOP_DR2A_SCHEDULE_CAPTURE','RESULT=STOP_DR2A_SCHEDULE_ROTATION_CAPTURE_PRESERVED'),
+BACKUP_UNITS={'dr2c_daily':'router-dr2c-daily-backup','dr2c_weekly':'router-dr2c-weekly-backup','dr2a':'router-dr2a-postgres-backup','dr2b':'router-dr2b-secret-state-backup','dr2d':'router-dr2d-host-config-backup'}
+BACKUP_SUCCESS={'dr2c_daily':'RESULT=PASS_DR2C_DAILY','dr2c_weekly':'RESULT=PASS_DR2C_WEEKLY','dr2a':'RESULT=PASS_DR2A_SCHEDULE_CAPTURE_AND_ROTATION','dr2b':'RESULT=PASS_DR2B_SCHEDULE_CAPTURE_AND_ROTATION','dr2d':'RESULT=PASS_DR2D_HOST_CONFIG_BACKUP'}
+BACKUP_FAILURE={'dr2c_daily':(),'dr2c_weekly':(),'dr2a':('RESULT=STOP_DR2A_SCHEDULE_CAPTURE_EXECUTION','RESULT=STOP_DR2A_SCHEDULE_CAPTURE','RESULT=STOP_DR2A_SCHEDULE_ROTATION_CAPTURE_PRESERVED'),
                 'dr2b':('RESULT=STOP_DR2B_SCHEDULE_CAPTURE_EXECUTION','RESULT=STOP_DR2B_SCHEDULE_CAPTURE','RESULT=STOP_DR2B_SCHEDULE_ROTATION_CAPTURE_PRESERVED'),
                 'dr2d':('RESULT=STOP_DR2D_HOST_CONFIG_BACKUP',)}
 BACKUP_DEFER=('RESULT=DEFER_BACKUP_STEP_UNRESOLVED','RESULT=DEFER_BACKUP_COORDINATION_BUSY')
@@ -254,7 +254,7 @@ def _backup_storage_empty():
             'luks_free_pct':None,'luks_sample_utc':None,'smart':None}
 
 def _backup_empty():
-    return {'storage':_backup_storage_empty(),'groups':{k:_backup_group_empty(k,'not_active' if k.startswith('dr2c_') else 'unknown') for k in BACKUP_LIMITS},'last_restore_utc':None}
+    return {'storage':_backup_storage_empty(),'groups':{k:_backup_group_empty(k) for k in BACKUP_LIMITS},'last_restore_utc':None}
 
 def _backup_slot(group,epoch):
     period,offset=BACKUP_PERIODS[group]
@@ -300,13 +300,14 @@ def _backup_group_collect(group,now):
         # Never rely on sudo in the existing NoNewPrivileges service.
         p=_backup_command(['systemctl','show',unit+'.timer','-p','LoadState','-p','ActiveState','-p','UnitFileState','--no-pager'])
         timer=parse_kv(p.stdout) if p.returncode==0 else {}
+        if group.startswith('dr2c_') and timer.get('LoadState')=='not-found':return _backup_group_empty(group,'not_active')
         active=(timer.get('ActiveState')=='active' and timer.get('UnitFileState')=='enabled') if timer.get('LoadState')=='loaded' else None
         # Filter terminal markers in journalctl before applying the output bound.
         # Reverse traversal avoids reading the oldest slice of a busy journal.
         import re
         markers=(BACKUP_SUCCESS[group],*BACKUP_FAILURE[group],*BACKUP_DEFER)
         pattern='^(?:'+'|'.join(re.escape(x) for x in markers)+'|'+re.escape(unit+'.service: Failed with result ')+'.*)$'
-        p=_backup_command(['journalctl','-u',unit+'.service','--since','8 days ago','--reverse','--grep',pattern,'-n','4096','--no-pager','-o','json','--output-fields=MESSAGE,__REALTIME_TIMESTAMP,_PID'],12)
+        p=_backup_command(['journalctl','-u',unit+'.service','--since','10 days ago' if group=='dr2c_weekly' else '8 days ago','--reverse','--grep',pattern,'-n','4096','--no-pager','-o','json','--output-fields=MESSAGE,__REALTIME_TIMESTAMP,_PID'],12)
         if p.returncode or len(p.stdout)>8*1024*1024:return _backup_group_empty(group,'inactive' if active is False else 'unknown')
         rows=[]
         for line in p.stdout.splitlines():
@@ -314,7 +315,7 @@ def _backup_group_collect(group,now):
                 row=json.loads(line)
                 if isinstance(row,dict):rows.append(row)
             except ValueError:continue
-        if not rows:return _backup_group_empty(group,'inactive' if active is False else 'unknown')
+        if not rows:return _backup_group_empty(group,'inactive' if active is False else ('missing' if active is True and group.startswith('dr2c_') else 'unknown'))
         last_slot=None
         if group in BACKUP_PERIODS:
             try:
@@ -399,7 +400,7 @@ def collect_backups():
         out['groups'][group]=_backup_group_collect(group,now)
     storage=_capacity_run(['ssh','-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=7','pve-mgts','python3 -'],PVE_BACKUP_SCRIPT,30)
     out['storage']=storage
-    # DR2C schedules and DR3 restore deliberately not active until their separate acceptance.
+    # DR3 restore remains unconfirmed until independent acceptance.
     return sanitize_backups(out)
 
 def sanitize_backups(value):
@@ -438,7 +439,7 @@ def sanitize_backups(value):
             item=groups.get(k)
             if not isinstance(item,dict):continue
             dest=out['groups'][k]
-            dest['status']=allowed(item.get('status'),('ok','failed','stale','missing','inactive','unknown'),'unknown')
+            dest['status']=allowed(item.get('status'),('ok','failed','stale','missing','inactive','not_active','unknown'),'unknown')
             dest['last_result']=allowed(item.get('last_result'),('success','failure','deferred','unknown'),'unknown')
             for f in ('last_success_utc','last_attempt_utc','last_failure_utc'):dest[f]=stamp(item.get(f))
             if dest['status']=='ok' and dest['last_success_utc'] is None:dest['status']='unknown'
