@@ -235,11 +235,14 @@ def _capacity_run(cmd, script, timeout=40):
 BACKUP_LIMITS={'dr2a':7200,'dr2b':64800,'dr2c_daily':129600,'dr2c_weekly':777600,'dr2d':129600}
 BACKUP_UNITS={'dr2c_daily':'router-dr2c-daily-backup','dr2c_weekly':'router-dr2c-weekly-backup','dr2a':'router-dr2a-postgres-backup','dr2b':'router-dr2b-secret-state-backup','dr2d':'router-dr2d-host-config-backup'}
 BACKUP_SUCCESS={'dr2c_daily':'RESULT=PASS_DR2C_DAILY','dr2c_weekly':'RESULT=PASS_DR2C_WEEKLY','dr2a':'RESULT=PASS_DR2A_SCHEDULE_CAPTURE_AND_ROTATION','dr2b':'RESULT=PASS_DR2B_SCHEDULE_CAPTURE_AND_ROTATION','dr2d':'RESULT=PASS_DR2D_HOST_CONFIG_BACKUP'}
-BACKUP_FAILURE={'dr2c_daily':(),'dr2c_weekly':(),'dr2a':('RESULT=STOP_DR2A_SCHEDULE_CAPTURE_EXECUTION','RESULT=STOP_DR2A_SCHEDULE_CAPTURE','RESULT=STOP_DR2A_SCHEDULE_ROTATION_CAPTURE_PRESERVED'),
+BACKUP_FAILURE={'dr2c_daily':('RESULT=STOP_DR2F_CAPTURE',),'dr2c_weekly':('RESULT=STOP_DR2F_CAPTURE',),'dr2a':('RESULT=STOP_DR2A_SCHEDULE_CAPTURE_EXECUTION','RESULT=STOP_DR2A_SCHEDULE_CAPTURE','RESULT=STOP_DR2A_SCHEDULE_ROTATION_CAPTURE_PRESERVED'),
                 'dr2b':('RESULT=STOP_DR2B_SCHEDULE_CAPTURE_EXECUTION','RESULT=STOP_DR2B_SCHEDULE_CAPTURE','RESULT=STOP_DR2B_SCHEDULE_ROTATION_CAPTURE_PRESERVED'),
-                'dr2d':('RESULT=STOP_DR2D_HOST_CONFIG_BACKUP',)}
-BACKUP_DEFER=('RESULT=DEFER_BACKUP_STEP_UNRESOLVED','RESULT=DEFER_BACKUP_COORDINATION_BUSY')
-BACKUP_PERIODS={'dr2a':(3600,0),'dr2b':(43200,1800)}
+                'dr2d':('RESULT=STOP_DR2D_HOST_CONFIG_BACKUP','RESULT=STOP_DR2F_CAPTURE')}
+BACKUP_DEFER=('RESULT=DEFER_BACKUP_STEP_UNRESOLVED','RESULT=DEFER_BACKUP_COORDINATION_BUSY',
+              'RESULT=DEFER_BACKUP_HIGHER_PRIORITY')
+BACKUP_FULL_KEYS={'dr2c_daily':'c-daily','dr2c_weekly':'c-weekly','dr2d':'d'}
+BACKUP_PERIODS={'dr2a':(3600,0),'dr2b':(43200,1800),
+                'dr2c_daily':(86400,4620),'dr2c_weekly':(604800,267420),'dr2d':(86400,85500)}
 BACKUP_COORD_DIR=Path('/opt/router-ops/state/step-backup-coordination')
 
 def _backup_stamp(epoch):
@@ -319,8 +322,10 @@ def _backup_group_collect(group,now):
         last_slot=None
         if group in BACKUP_PERIODS:
             try:
-                name='last-a.json' if group=='dr2a' else 'last-b.json'
+                full_key=BACKUP_FULL_KEYS.get(group)
+                name='last-f.json' if full_key else ('last-a.json' if group=='dr2a' else 'last-b.json')
                 v=json.loads((BACKUP_COORD_DIR/name).read_text())
+                if full_key: v=v.get(full_key) if isinstance(v,dict) else None
                 if type(v) is int and (v==0 or _backup_slot(group,v)==v) and v<=_backup_slot(group,now):last_slot=v
             except (OSError,ValueError,TypeError):pass
         return _backup_group(group,rows,now,active,last_slot)

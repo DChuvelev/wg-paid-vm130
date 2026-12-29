@@ -1,0 +1,10 @@
+[Unit]
+Description=Retry deferred router-dr2d-host-config-backup
+
+[Timer]
+OnCalendar=*-*-* *:01/5:00 UTC
+AccuracySec=1s
+Unit=router-dr2d-host-config-backup.service
+
+[Install]
+WantedBy=timers.target

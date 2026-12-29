@@ -18,6 +18,10 @@ KIND_ENV = 'ROUTER_BACKUP_COORD_KIND'
 STEP_ENV = 'ROUTER_BACKUP_COORD_STEP'
 RESUME_ENV = 'ROUTER_BACKUP_COORD_RESUME'
 PERIOD = {'a': (3600, 0), 'b': (43200, 1800)}
+# Unix epoch was Thursday. Sunday is three days after it for weekly slots.
+FULL_PERIOD = {'c-daily': (86400, 4620), 'c-weekly': (604800, 267420),
+               'd': (86400, 85500)}
+FULL_STATE = 'last-f.json'
 
 
 def need(ok):
@@ -133,7 +137,7 @@ class State:
 
 
 def slot(kind, now):
-    period, offset = PERIOD[kind]
+    period, offset = (FULL_PERIOD if kind in FULL_PERIOD else PERIOD)[kind]
     return (int(now) - offset) // period * period + offset
 
 
@@ -172,6 +176,30 @@ def inherited_fd(s, kind=None):
     return fd
 
 
+def full_state(s):
+    covered = s.read(FULL_STATE)
+    need(type(covered) is dict and covered.keys() == FULL_PERIOD.keys())
+    for kind, last in covered.items():
+        need(type(last) is int and last > 0 and slot(kind, last) == last)
+    return covered
+
+
+def configure_full_state(remove):
+    s = State()
+    try:
+        inherited_fd(s, kind='step')
+        if remove:
+            full_state(s)
+            os.unlink(FULL_STATE, dir_fd=s.dfd)
+            os.fsync(s.dfd)
+        else:
+            need(not os.path.lexists(s.path / FULL_STATE))
+            now = time.time()
+            s.write(FULL_STATE, {kind: slot(kind, now) for kind in FULL_PERIOD})
+    finally:
+        s.close()
+
+
 def schedule(kind, callback, base=BASE, now=None, emit=print):
     """One attempt per slot. Deferred slots coalesce; actual failure keeps old policy."""
     s = State(base)
@@ -179,17 +207,31 @@ def schedule(kind, callback, base=BASE, now=None, emit=print):
     try:
         try:
             with s.lock() as fd:
-                due = slot(kind, time.time() if now is None else now)
-                last = s.read('last-'+kind+'.json')
+                instant = time.time() if now is None else now
+                due = slot(kind, instant)
+                full = kind in FULL_PERIOD
+                covered = full_state(s) if full else None
+                last = covered[kind] if full else s.read('last-'+kind+'.json')
                 need(type(last) is int and (last == 0 or slot(kind, last) == last))
                 if due <= last:
                     return 0
                 if s.marker() is not None:
                     emit('RESULT=DEFER_BACKUP_STEP_UNRESOLVED')
                     return 0
-                # Record before launch: interrupted or failed attempts are not replayed
-                # every five minutes. Normal next scheduled slot remains available.
-                s.write('last-'+kind+'.json', due)
+                if full:
+                    # Honor due DR2A/DR2B attempts before starting a potentially long capture.
+                    for priority in PERIOD:
+                        priority_last = s.read('last-'+priority+'.json')
+                        need(type(priority_last) is int and
+                             (priority_last == 0 or slot(priority, priority_last) == priority_last))
+                        if priority_last < slot(priority, instant):
+                            emit('RESULT=DEFER_BACKUP_HIGHER_PRIORITY')
+                            return 0
+                    covered[kind] = due
+                    s.write(FULL_STATE, covered)
+                else:
+                    # Consume the slot before dispatch, including on failure or interruption.
+                    s.write('last-'+kind+'.json', due)
                 started = True
                 return callback(fd)
         except BlockingIOError:
@@ -232,6 +274,19 @@ def main(args):
         init(BASE, *map(int, rest)); return
     if cmd == 'manual':
         need(bool(rest)); manual(rest); return
+    if cmd in ('seed-full', 'unseed-full'):
+        need(not rest)
+        configure_full_state(remove=cmd == 'unseed-full')
+        return
+    if cmd == 'scheduled-full':
+        kind, *argv = rest
+        need(kind in FULL_PERIOD and bool(argv))
+        def capture(fd):
+            rc = capture_child(fd, argv).returncode
+            if rc:
+                print('RESULT=STOP_DR2F_CAPTURE', flush=True)
+            return rc
+        raise SystemExit(schedule(kind, capture))
     s = State()
     try:
         if cmd == 'begin':
