@@ -8,9 +8,48 @@ import subprocess
 import sys
 from pathlib import Path
 import crypto
-from tar_validation import validate, require
+from tar_validation import InvalidArchive, validate, require
 
 VMS = (100, 101, 103, 121, 130)
+
+# Finite categories only. Protected archive names, paths, values and raw errors
+# never leave this module through the journal.
+VALIDATION_CATEGORY = {
+    'inventory mismatch':'INVENTORY_MISMATCH',
+    'missing member':'MEMBERS_MISSING',
+    'unexpected or duplicate member':'MEMBERS_UNEXPECTED',
+    'unresolved target':'LINK_UNRESOLVED',
+    'symlink cycle':'LINK_CYCLE',
+    'symlink escape':'LINK_ESCAPE',
+    'truncated archive':'TAR_TRUNCATED',
+    'invalid tar header':'TAR_INVALID_HEADER',
+    'decrypt/digest mismatch':'DECRYPT_OR_DIGEST_MISMATCH',
+}
+SAFE_DIAGNOSTIC = re.compile(
+    rb'DR2B_VM(?:100|101|103|121|130)_CAPTURE_STOP=(?:ENCRYPT:SOURCE_OR_ENCRYPT_FAILED'
+    rb'|ROUNDTRIP:(?:INVENTORY_MISMATCH|MEMBERS_MISSING|MEMBERS_UNEXPECTED|LINK_UNRESOLVED'
+    rb'|LINK_CYCLE|LINK_ESCAPE|TAR_TRUNCATED|TAR_INVALID_HEADER|DECRYPT_OR_DIGEST_MISMATCH|VALIDATION_OR_IO)'
+    rb'|FINALIZE:CIPHERTEXT_READBACK_FAILED)'
+)
+
+def report(vm, phase, category):
+    print(f'DR2B_VM{vm}_CAPTURE_STOP={phase}:{category}',file=sys.stderr,flush=True)
+
+def roundtrip(home, dest, inventory, allowed_links, digest):
+    with subprocess.Popen(crypto.g(home,'--decrypt',str(dest)), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        class HashStream:
+            def __init__(self, source): self.source=source; self.h=hashlib.sha256()
+            def read(self,n):
+                data=self.source.read(n); self.h.update(data); return data
+        try:
+            reader=HashStream(proc.stdout)
+            validate(reader, inventory, allowed_links)
+            require(proc.wait()==0 and reader.h.hexdigest()==digest,'decrypt/digest mismatch')
+        except BaseException:
+            if proc.poll() is None: proc.kill()
+            proc.wait()
+            raise
+
 
 def capture(home, stage, pub, recovery, sub, plans, source_ids):
     require(not sys.flags.optimize, 'assertions required by reference crypto')
@@ -29,23 +68,25 @@ def capture(home, stage, pub, recovery, sub, plans, source_ids):
         if len(plan)==4: plan[3]("before")
         before=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
         dest = stage / f'vm{vm}.tar.gpg'
-        digest = crypto.encrypt(home, producer, dest, verify_sub, sub)
+        try:
+            digest = crypto.encrypt(home, producer, dest, verify_sub, sub)
+        except Exception:
+            report(vm, 'ENCRYPT', 'SOURCE_OR_ENCRYPT_FAILED')
+            raise
         if len(plan)==4: plan[3]("after")
-        with subprocess.Popen(crypto.g(home,'--decrypt',str(dest)), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
-            class HashStream:
-                def __init__(self, source): self.source=source; self.h=hashlib.sha256()
-                def read(self,n):
-                    data=self.source.read(n); self.h.update(data); return data
-            try:
-                reader=HashStream(proc.stdout)
-                validate(reader, inventory, allowed_links)
-                require(proc.wait()==0 and reader.h.hexdigest()==digest,'decrypt/digest mismatch')
-            except BaseException:
-                if proc.poll() is None: proc.kill()
-                proc.wait()
-                raise
-        with dest.open('rb') as f: checksum=hashlib.file_digest(f,'sha256').hexdigest()
-        meta['files'][dest.name]={'size':dest.stat().st_size,'sha256':checksum}
+        try:
+            roundtrip(home, dest, inventory, allowed_links, digest)
+        except Exception as exc:
+            category = VALIDATION_CATEGORY.get(str(exc), 'VALIDATION_OR_IO') if isinstance(exc,InvalidArchive) else 'VALIDATION_OR_IO'
+            report(vm, 'ROUNDTRIP', category)
+            raise
+        try:
+            with dest.open('rb') as f: checksum=hashlib.file_digest(f,'sha256').hexdigest()
+            size = dest.stat().st_size
+        except OSError:
+            report(vm, 'FINALIZE', 'CIPHERTEXT_READBACK_FAILED')
+            raise
+        meta['files'][dest.name]={'size':size,'sha256':checksum}
         meta['machines'][f'vm{vm}']={**source_ids[vm], 'started_utc':before, 'completed_utc':datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
     return meta
 

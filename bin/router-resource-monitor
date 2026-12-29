@@ -235,6 +235,9 @@ def _capacity_run(cmd, script, timeout=40):
 BACKUP_LIMITS={'dr2a':7200,'dr2b':64800,'dr2c_daily':129600,'dr2c_weekly':777600,'dr2d':129600}
 BACKUP_UNITS={'dr2c_daily':'router-dr2c-daily-backup','dr2c_weekly':'router-dr2c-weekly-backup','dr2a':'router-dr2a-postgres-backup','dr2b':'router-dr2b-secret-state-backup','dr2d':'router-dr2d-host-config-backup'}
 BACKUP_SUCCESS={'dr2c_daily':'RESULT=PASS_DR2C_DAILY','dr2c_weekly':'RESULT=PASS_DR2C_WEEKLY','dr2a':'RESULT=PASS_DR2A_SCHEDULE_CAPTURE_AND_ROTATION','dr2b':'RESULT=PASS_DR2B_SCHEDULE_CAPTURE_AND_ROTATION','dr2d':'RESULT=PASS_DR2D_HOST_CONFIG_BACKUP'}
+DR2B_RECOVERY_UNIT='router-dr2b-secret-state-recovery.service'
+DR2B_RECOVERY_SUCCESS='RESULT=PASS_DR2B_RECOVERY_CAPTURE'
+
 BACKUP_FAILURE={'dr2c_daily':('RESULT=STOP_DR2F_CAPTURE',),'dr2c_weekly':('RESULT=STOP_DR2F_CAPTURE',),'dr2a':('RESULT=STOP_DR2A_SCHEDULE_CAPTURE_EXECUTION','RESULT=STOP_DR2A_SCHEDULE_CAPTURE','RESULT=STOP_DR2A_SCHEDULE_ROTATION_CAPTURE_PRESERVED'),
                 'dr2b':('RESULT=STOP_DR2B_SCHEDULE_CAPTURE_EXECUTION','RESULT=STOP_DR2B_SCHEDULE_CAPTURE','RESULT=STOP_DR2B_SCHEDULE_ROTATION_CAPTURE_PRESERVED'),
                 'dr2d':('RESULT=STOP_DR2D_HOST_CONFIG_BACKUP','RESULT=STOP_DR2F_CAPTURE')}
@@ -273,9 +276,12 @@ def _backup_group(group,rows,now,active,last_slot=None):
             msg=row['MESSAGE']
             if t>now+5 or t<0 or not isinstance(msg,str):continue
         except (KeyError,ValueError,TypeError,OverflowError):continue
-        if msg==BACKUP_SUCCESS[group]:
+        recovery_ok=(group=='dr2b' and msg==DR2B_RECOVERY_SUCCESS and
+                     row.get('_SYSTEMD_UNIT')==DR2B_RECOVERY_UNIT)
+        if msg==BACKUP_SUCCESS[group] or recovery_ok:
             success=max(t,success) if success is not None else t
-        elif msg in BACKUP_FAILURE[group] or (str(row.get('_PID'))=='1' and msg.startswith(BACKUP_UNITS[group]+'.service: Failed with result ')):
+        elif msg in BACKUP_FAILURE[group] or (str(row.get('_PID'))=='1' and any(msg.startswith(prefix+'.service: Failed with result ') for prefix in
+                ((BACKUP_UNITS[group], DR2B_RECOVERY_UNIT.removesuffix('.service')) if group=='dr2b' else (BACKUP_UNITS[group],)))):
             failure=max(t,failure) if failure is not None else t
         elif msg in BACKUP_DEFER and group in BACKUP_PERIODS and last_slot is not None and _backup_slot(group,t)>last_slot:
             defer=max(t,defer) if defer is not None else t
@@ -309,8 +315,14 @@ def _backup_group_collect(group,now):
         # Reverse traversal avoids reading the oldest slice of a busy journal.
         import re
         markers=(BACKUP_SUCCESS[group],*BACKUP_FAILURE[group],*BACKUP_DEFER)
-        pattern='^(?:'+'|'.join(re.escape(x) for x in markers)+'|'+re.escape(unit+'.service: Failed with result ')+'.*)$'
-        p=_backup_command(['journalctl','-u',unit+'.service','--since','10 days ago' if group=='dr2c_weekly' else '8 days ago','--reverse','--grep',pattern,'-n','4096','--no-pager','-o','json','--output-fields=MESSAGE,__REALTIME_TIMESTAMP,_PID'],12)
+        units=[unit+'.service']
+        if group=='dr2b':
+            markers=(*markers,DR2B_RECOVERY_SUCCESS)
+            units.append(DR2B_RECOVERY_UNIT)
+        failure_patterns=[re.escape(name+': Failed with result ')+'.*' for name in units]
+        pattern='^(?:'+'|'.join([*(re.escape(x) for x in markers),*failure_patterns])+')$'
+        select=[flag for name in units for flag in ('-u',name)]
+        p=_backup_command(['journalctl',*select,'--since','10 days ago' if group=='dr2c_weekly' else '8 days ago','--reverse','--grep',pattern,'-n','4096','--no-pager','-o','json','--output-fields=MESSAGE,__REALTIME_TIMESTAMP,_PID,_SYSTEMD_UNIT'],12)
         if p.returncode or len(p.stdout)>8*1024*1024:return _backup_group_empty(group,'inactive' if active is False else 'unknown')
         rows=[]
         for line in p.stdout.splitlines():
