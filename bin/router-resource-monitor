@@ -361,10 +361,23 @@ def smart(disk):
             d=json.loads(p.stdout)
             passed=d.get('smart_status',{}).get('passed')
             if type(passed) is not bool:continue
-            table={a['id']:a.get('raw',{}).get('value') for a in d.get('ata_smart_attributes',{}).get('table',[]) if isinstance(a,dict) and 'id' in a}
+            table={a['id']:a for a in d.get('ata_smart_attributes',{}).get('table',[]) if isinstance(a,dict) and type(a.get('id')) is int}
             names={'reallocated':5,'reported_uncorrectable':187,'reallocation_events':196,'pending':197,'offline_uncorrectable':198,'crc_errors':199}
-            values={k:table.get(i) for k,i in names.items()}
-            return {'passed':passed,**{k:v if type(v) is int and 0<=v<=2**53-1 else None for k,v in values.items()}}
+            raw_values={i:a['raw'].get('value') for i,a in table.items() if isinstance(a.get('raw'),dict)}
+            values={k:raw_values.get(i) for k,i in names.items()}
+            result={'passed':passed,**{k:v if type(v) is int and 0<=v<=2**53-1 else None for k,v in values.items()}}
+            if 196 in table:
+                attr=table[196]
+                details={k:attr.get(src) for k,src in (('value','value'),('worst','worst'),('threshold','thresh'))}
+                details={k:v if type(v) is int and 0<=v<=255 else None for k,v in details.items()}
+                failed=attr.get('when_failed')
+                status='unknown'
+                if failed=='now':status='failing_now'
+                elif failed=='past':status='failed_in_past'
+                elif failed in ('','-') and details['value'] is not None and (details['threshold'] or 0)>0:
+                    status='ok' if details['value']>details['threshold'] else 'failing_now'
+                result['attribute_196']={**details,'status':status}
+            return result
         except (TypeError,ValueError,AttributeError):continue
     return None
 def collect():
@@ -431,6 +444,10 @@ def sanitize_backups(value):
             dest['smart']={'passed':smart['passed']}
             for k in ('reallocated','reported_uncorrectable','reallocation_events','pending','offline_uncorrectable','crc_errors'):
                 dest['smart'][k]=_cap_number(smart.get(k),2**53-1,integer=True)
+            detail=smart.get('attribute_196')
+            if isinstance(detail,dict):
+                dest['smart']['attribute_196']={k:_cap_number(detail.get(k),255,integer=True) for k in ('value','worst','threshold')}
+                dest['smart']['attribute_196']['status']=allowed(detail.get('status'),('ok','failing_now','failed_in_past','unknown'),'unknown')
         if dest['usb_identity']!='ok':
             dest['usb_free_pct']=dest['luks_free_pct']=dest['luks_sample_utc']=dest['smart']=None
             dest['status']='failed' if dest['usb_identity']=='wrong_identity' else 'unknown'
